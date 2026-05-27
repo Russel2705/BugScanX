@@ -1,3 +1,4 @@
+import os
 import ssl
 import socket
 
@@ -19,6 +20,39 @@ class SSLScannerBase(BaseScanner):
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
         return context
+
+    def _write_companion_files(self, domain_key, ip_key=None):
+        """Spit out ``<base>_domains.txt`` and (optionally) ``<base>_ips.txt``
+        next to the main txt output, so users can feed them straight into
+        downstream toolkit menus without parsing the tabular format.
+
+        Only runs for txt outputs - JSON already preserves structured data.
+        """
+        if not self.output_file or self.output_format != 'txt':
+            return
+        if not self._success:
+            return
+        base, _ = os.path.splitext(self.output_file)
+
+        domains = sorted({r[domain_key] for r in self._success if r.get(domain_key)})
+        if domains:
+            try:
+                with open(base + '_domains.txt', 'w', encoding='utf-8') as f:
+                    f.write('\n'.join(domains) + '\n')
+            except OSError:
+                pass
+
+        if ip_key:
+            ips = sorted({
+                r[ip_key] for r in self._success
+                if r.get(ip_key) and r.get(ip_key) != 'Unknown'
+            })
+            if ips:
+                try:
+                    with open(base + '_ips.txt', 'w', encoding='utf-8') as f:
+                        f.write('\n'.join(ips) + '\n')
+                except OSError:
+                    pass
 
     def resolve_ip(self, host):
         return resolve_host(host) or "Unknown"
@@ -95,6 +129,11 @@ class HostSSLScanner(SSLScannerBase):
         self.success(data)
         self.log_info(**data)
 
+    def complete(self):
+        super().complete()
+        # Write <base>_domains.txt and <base>_ips.txt next to the main file
+        self._write_companion_files(domain_key='sni', ip_key='ip')
+
 
 class CIDRSSLScanner(SSLScannerBase):
     def __init__(
@@ -136,3 +175,17 @@ class CIDRSSLScanner(SSLScannerBase):
     def _handle_success(self, data):
         self.success(data)
         self.log_info(**data)
+
+    def complete(self):
+        super().complete()
+        # CIDR scans yield IP-as-SNI (no domain column), so we just write
+        # <base>_ips.txt - the "sni" value is literally an IPv4 string.
+        if self.output_file and self.output_format == 'txt' and self._success:
+            base, _ = os.path.splitext(self.output_file)
+            ips = sorted({r['sni'] for r in self._success if r.get('sni')})
+            if ips:
+                try:
+                    with open(base + '_ips.txt', 'w', encoding='utf-8') as f:
+                        f.write('\n'.join(ips) + '\n')
+                except OSError:
+                    pass
