@@ -15,9 +15,10 @@ class SubFinder:
     def _fetch_from_source(self, source, domain):
         try:
             found = source.fetch(domain)
-            return DomainValidator.filter_valid_subdomains(found, domain)
+            valid = DomainValidator.filter_valid_subdomains(found, domain)
+            return source.name, valid, False
         except Exception:
-            return set()
+            return source.name, set(), True
 
     @staticmethod
     def save_subdomains(subdomains, output_file):
@@ -38,9 +39,12 @@ class SubFinder:
                 executor.submit(self._fetch_from_source, source, domain)
                 for source in sources
             ]
-            results = [f.result() for f in as_completed(futures)]
+            per_source_results = [f.result() for f in as_completed(futures)]
 
-        subdomains = set().union(*results) if results else set()
+        subdomains = set()
+        for source_name, found, errored in per_source_results:
+            self.console.update_source_stats(source_name, len(found), errored=errored)
+            subdomains.update(found)
 
         self.console.update_domain_stats(domain, len(subdomains))
         self.console.print_domain_complete(domain, len(subdomains))

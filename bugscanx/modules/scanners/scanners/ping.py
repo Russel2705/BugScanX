@@ -1,6 +1,6 @@
 import socket
 
-from .base import BaseScanner
+from .base import BaseScanner, resolve_host
 
 
 class PingScannerBase(BaseScanner):
@@ -13,10 +13,7 @@ class PingScannerBase(BaseScanner):
         self.port_list = port_list or []
 
     def resolve_ip(self, host):
-        try:
-            return socket.gethostbyname(host)
-        except Exception:
-            return "Unknown"
+        return resolve_host(host) or "Unknown"
 
     def task(self, payload):
         host = payload['host']

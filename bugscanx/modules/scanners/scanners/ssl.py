@@ -1,7 +1,7 @@
 import ssl
 import socket
 
-from .base import BaseScanner
+from .base import BaseScanner, resolve_host
 
 
 class SSLScannerBase(BaseScanner):
@@ -10,13 +10,18 @@ class SSLScannerBase(BaseScanner):
         **kwargs
     ):
         super().__init__(**kwargs)
-        self.tls_version = ssl.PROTOCOL_TLS
+
+    def _build_ssl_context(self):
+        # Modern, non-deprecated TLS context. We disable cert verification
+        # because bug-host scanning frequently encounters self-signed or
+        # mismatched certificates - we only care if the SNI handshake works.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        return context
 
     def resolve_ip(self, host):
-        try:
-            return socket.gethostbyname(host)
-        except Exception:
-            return "Unknown"
+        return resolve_host(host) or "Unknown"
 
     def task(self, payload):
         sni = payload['host']
@@ -28,18 +33,18 @@ class SSLScannerBase(BaseScanner):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as socket_client:
                 socket_client.settimeout(2)
                 socket_client.connect((sni, 443))
-                context = ssl.SSLContext(self.tls_version)
+                context = self._build_ssl_context()
                 with context.wrap_socket(
                     socket_client,
                     server_hostname=sni,
                     do_handshake_on_connect=True,
                 ) as ssl_socket:
-                    
+
                     data = {
                         'sni': sni,
-                        'tls_version': ssl_socket.version()
+                        'tls_version': ssl_socket.version() or 'Unknown',
                     }
-                    
+
                     self._handle_success(data)
         except Exception:
             pass

@@ -1,8 +1,34 @@
 import ipaddress
+import json
+import socket
 import threading
 from datetime import datetime
+from functools import lru_cache
 
+from bugscanx.utils.config import get as cfg_get
 from .multithread import MultiThread
+
+
+_DNS_CACHE_SIZE = max(64, int(cfg_get("dns_cache_size", 4096) or 4096))
+
+
+@lru_cache(maxsize=_DNS_CACHE_SIZE)
+def _gethostbyname_cached(host):
+    try:
+        return socket.gethostbyname(host)
+    except (socket.gaierror, OSError):
+        return None
+
+
+def resolve_host(host):
+    """Cached hostname -> IPv4 resolution. Returns ``None`` on failure.
+
+    Backed by ``functools.lru_cache`` so the same host (e.g. when scanning
+    multiple ports against the same target) only hits the OS resolver once.
+    """
+    if not host:
+        return None
+    return _gethostbyname_cached(host)
 
 
 class BaseScanner(MultiThread):
@@ -11,17 +37,30 @@ class BaseScanner(MultiThread):
         self.is_cidr_input = is_cidr_input
         self.cidr_ranges = cidr_ranges or []
         self.output_file = output_file
+        self.output_format = self._detect_output_format(output_file)
         self._metadata_written = False
         self._file_lock = threading.Lock()
 
+    @staticmethod
+    def _detect_output_format(output_file):
+        """Pick output format from filename suffix. ``.json`` -> json, else txt."""
+        if not output_file:
+            return None
+        return 'json' if output_file.lower().endswith('.json') else 'txt'
+
     def write_to_file(self, message):
-        if self.output_file:
+        # JSON results are written in a single dump on completion.
+        if self.output_file and self.output_format == 'txt':
             with self._file_lock:
                 with open(self.output_file, 'a', encoding='utf-8') as f:
                     f.write(message + '\n')
 
     def write_scan_metadata(self, filepath=None):
-        if self.output_file and not self._metadata_written:
+        if (
+            self.output_file
+            and self.output_format == 'txt'
+            and not self._metadata_written
+        ):
             with self._file_lock:
                 timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 with open(self.output_file, 'a', encoding='utf-8') as f:
@@ -31,6 +70,35 @@ class BaseScanner(MultiThread):
                     elif self.cidr_ranges:
                         f.write(f"CIDR Ranges: {', '.join(self.cidr_ranges)}\n\n")
                 self._metadata_written = True
+
+    def _write_json_dump(self, source_label=None):
+        """Persist all collected results as a single JSON document."""
+        if not self.output_file or self.output_format != 'json':
+            return
+        payload = {
+            'scan_time': datetime.now().isoformat(timespec='seconds'),
+            'scanner': self.__class__.__name__,
+            'source': source_label,
+            'cidr_ranges': self.cidr_ranges if self.is_cidr_input else None,
+            'total': self._scanned,
+            'success_count': self._success_count,
+            'results': self._success,
+        }
+        try:
+            with self._file_lock:
+                with open(self.output_file, 'w', encoding='utf-8') as f:
+                    json.dump(payload, f, indent=2, default=str)
+        except OSError:
+            pass
+
+    def complete(self):
+        super().complete()
+        if self.output_format == 'json':
+            label = (
+                getattr(self, 'input_file', None)
+                or (', '.join(self.cidr_ranges) if self.cidr_ranges else None)
+            )
+            self._write_json_dump(source_label=label)
 
     def convert_host_port(self, host, port):
         return host + (f':{port}' if port not in ['80', '443'] else '')
