@@ -58,7 +58,7 @@ def main():
     target = get_input("Enter target", validators="required")
     try:
         ip = socket.gethostbyname(target)
-    except socket.gaierror:
+    except (socket.gaierror, socket.herror, socket.timeout, OSError):
         console.print(
             "\n[bold red] Failed to resolve hostname",
             "\n[bold red] Please check your target and try again.",
