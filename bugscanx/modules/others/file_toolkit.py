@@ -9,6 +9,7 @@ from rich.panel import Panel
 from rich.padding import Padding
 from rich.progress import Progress, TimeElapsedColumn
 from bugscanx.utils.prompts import get_input, get_confirm, clear_screen
+from bugscanx.utils.parsers import parse_scan_line, extract_domains_and_ips
 from bugscanx import ascii
 
 
@@ -215,67 +216,164 @@ def cidr_to_ip():
 def domains_to_ip():
     file_path = get_input("Enter filename", input_type="file", validators="file")
     output_file = get_input("Enter output filename")
-    
-    domains = read_lines(file_path)
-    if not domains:
+
+    raw_lines = read_lines(file_path)
+    if not raw_lines:
         return
 
-    ip_addresses = set()
-    resolved_count = failed_count = 0
-    socket.setdefaulttimeout(1)
-    
-    with Progress(
-        *Progress.get_default_columns(), TimeElapsedColumn(), transient=True
-    ) as progress:
-        task = progress.add_task("[yellow] Resolving", total=len(domains))
-        
-        with ThreadPoolExecutor(max_workers=100) as executor:
-            def resolve_domain(domain):
-                # Catch the full family of resolver failures. socket.herror
-                # is raised by Bionic/Termux when the resolver returns an
-                # ambiguous status, IndexError can happen if the response
-                # has no addresses, and OSError covers underlying network
-                # failures. Anything that escapes here would crash the
-                # whole batch via future.result().
-                try:
-                    result = socket.gethostbyname_ex(domain.strip())
-                    addresses = result[2] if len(result) > 2 else []
-                    if not addresses:
-                        return domain, None
-                    return domain, addresses[0]
-                except (
-                    socket.gaierror,
-                    socket.herror,
-                    socket.timeout,
-                    OSError,
-                    UnicodeError,
-                    IndexError,
-                ):
-                    return domain, None
+    # Parse every line - works for plain "foo.com" lists AND for column-
+    # aligned BugScanX scan outputs. Pre-resolved IPs from scan rows are
+    # captured so we can skip redundant DNS lookups later.
+    parsed_domains = []
+    pre_resolved = {}
+    for line in raw_lines:
+        domain, ip = parse_scan_line(line)
+        if domain:
+            parsed_domains.append(domain)
+            if ip:
+                pre_resolved.setdefault(domain, ip)
 
-            futures = [
-                executor.submit(resolve_domain, domain) for domain in domains
-            ]
-            for future in as_completed(futures):
-                domain, ip = future.result()
-                if ip:
-                    ip_addresses.add(ip)
-                    resolved_count += 1
-                else:
-                    failed_count += 1
-                progress.update(task, advance=1)
-    
+    if not parsed_domains:
+        print(f"[red] No valid domains found in '{os.path.basename(file_path)}'[/red]")
+        print(f"[yellow] Tip: if this file is a scan output, try menu [9] EXTRACT FROM SCAN first.[/yellow]")
+        return
+
+    unique_domains = sorted(set(parsed_domains))
+    if pre_resolved:
+        print(
+            f"[cyan] Detected {len(unique_domains)} unique domain(s); "
+            f"{len(pre_resolved)} already have an IP from the input file[/cyan]"
+        )
+
+    ip_addresses = set()
+    resolved_count = 0
+    failed_count = 0
+
+    # Honour pre-resolved IPs to avoid hitting the DNS resolver for nothing
+    domains_needing_lookup = []
+    for domain in unique_domains:
+        if domain in pre_resolved:
+            ip_addresses.add(pre_resolved[domain])
+            resolved_count += 1
+        else:
+            domains_needing_lookup.append(domain)
+
+    if domains_needing_lookup:
+        socket.setdefaulttimeout(1)
+
+        with Progress(
+            *Progress.get_default_columns(), TimeElapsedColumn(), transient=True
+        ) as progress:
+            task = progress.add_task(
+                "[yellow] Resolving", total=len(domains_needing_lookup)
+            )
+
+            with ThreadPoolExecutor(max_workers=100) as executor:
+                def resolve_domain(domain):
+                    # Catch the full family of resolver failures. socket.herror
+                    # is raised by Bionic/Termux when the resolver returns an
+                    # ambiguous status, IndexError can happen if the response
+                    # has no addresses, and OSError covers underlying network
+                    # failures. Anything that escapes here would crash the
+                    # whole batch via future.result().
+                    try:
+                        result = socket.gethostbyname_ex(domain.strip())
+                        addresses = result[2] if len(result) > 2 else []
+                        if not addresses:
+                            return domain, None
+                        return domain, addresses[0]
+                    except (
+                        socket.gaierror,
+                        socket.herror,
+                        socket.timeout,
+                        OSError,
+                        UnicodeError,
+                        IndexError,
+                    ):
+                        return domain, None
+
+                futures = [
+                    executor.submit(resolve_domain, domain)
+                    for domain in domains_needing_lookup
+                ]
+                for future in as_completed(futures):
+                    domain, ip = future.result()
+                    if ip:
+                        ip_addresses.add(ip)
+                        resolved_count += 1
+                    else:
+                        failed_count += 1
+                    progress.update(task, advance=1)
+
     if ip_addresses and write_lines(output_file, sorted(ip_addresses)):
         print(f"\n[bold cyan]DOMAIN RESOLUTION RESULTS[/bold cyan]")
         print(f"[green]Successfully resolved domains to IP addresses:[/green]")
-        print(f"[green] • Input domains: {len(domains)}[/green]")
-        print(f"[green] • Successfully resolved: {resolved_count}[/green]")
+        print(f"[green] • Input domains: {len(unique_domains)}[/green]")
+        print(f"[green] • Pre-resolved from input: {len(pre_resolved)}[/green]")
+        print(f"[green] • Resolved via DNS: {resolved_count - len(pre_resolved)}[/green]")
         print(f"[green] • Failed to resolve: {failed_count}[/green]")
         print(f"[green] • Unique IP addresses: {len(ip_addresses)}[/green]")
         print(f"[green] • Output file: '{os.path.basename(output_file)}'[/green]")
         print()
     else:
         print("\n[red]No domains could be resolved or there was an error writing to the output file[/red]\n")
+
+
+def extract_from_scan():
+    """Pull clean domain / IP lists out of a BugScanX scan-output file.
+
+    BugScanX scanners write column-aligned text such as::
+
+        TLS       IP               SNI
+        TLSv1.3   23.45.67.89      static.whatsapp.net
+
+    Other toolkit functions expect plain "one item per line", so this
+    option does the conversion. The same code path also works for plain
+    files, in which case it just deduplicates the input.
+    """
+    file_path = get_input("Enter scan output file", input_type="file", validators="file")
+    extract_choice = get_input(
+        "What to extract?",
+        input_type="choice",
+        choices=[
+            "Domains only",
+            "IPs only",
+            "Both (separate files)",
+        ],
+    )
+
+    raw_lines = read_lines(file_path)
+    if not raw_lines:
+        return
+
+    domains, ips = extract_domains_and_ips(raw_lines)
+    if not domains and not ips:
+        print(f"[red] No domains or IPs found in '{os.path.basename(file_path)}'[/red]")
+        return
+
+    base, _ = os.path.splitext(file_path)
+
+    print(f"\n[bold cyan]EXTRACT FROM SCAN[/bold cyan]")
+    print(f"[green]Source: '{os.path.basename(file_path)}' ({len(raw_lines)} lines)[/green]")
+    print(f"[green] • Unique domains parsed: {len(domains)}[/green]")
+    print(f"[green] • Unique IPs parsed:     {len(ips)}[/green]")
+
+    if extract_choice == "Domains only":
+        out = get_input("Output filename", default=f"{base}_domains.txt")
+        if write_lines(out, domains):
+            print(f"[green] • Wrote {len(domains)} domain(s) to '{os.path.basename(out)}'[/green]")
+    elif extract_choice == "IPs only":
+        out = get_input("Output filename", default=f"{base}_ips.txt")
+        if write_lines(out, ips):
+            print(f"[green] • Wrote {len(ips)} IP(s) to '{os.path.basename(out)}'[/green]")
+    else:
+        d_out = get_input("Domains output filename", default=f"{base}_domains.txt")
+        i_out = get_input("IPs output filename", default=f"{base}_ips.txt")
+        if write_lines(d_out, domains):
+            print(f"[green] • Wrote {len(domains)} domain(s) to '{os.path.basename(d_out)}'[/green]")
+        if write_lines(i_out, ips):
+            print(f"[green] • Wrote {len(ips)} IP(s) to '{os.path.basename(i_out)}'[/green]")
+    print()
 
 
 def main():
@@ -288,6 +386,7 @@ def main():
         "6": ("FILTER BY KEYWORD", filter_by_keywords, "bold yellow"),
         "7": ("CIDR TO IP", cidr_to_ip, "bold green"),
         "8": ("DOMAIN TO IP", domains_to_ip, "bold blue"),
+        "9": ("EXTRACT FROM SCAN", extract_from_scan, "bold magenta"),
         "0": ("BACK", lambda: None, "bold red"),
     }
 
