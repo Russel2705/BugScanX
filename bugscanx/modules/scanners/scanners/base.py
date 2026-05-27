@@ -16,7 +16,7 @@ _DNS_CACHE_SIZE = max(64, int(cfg_get("dns_cache_size", 4096) or 4096))
 def _gethostbyname_cached(host):
     try:
         return socket.gethostbyname(host)
-    except (socket.gaierror, OSError):
+    except (socket.gaierror, socket.herror, socket.timeout, OSError, UnicodeError):
         return None
 
 

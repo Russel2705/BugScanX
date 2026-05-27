@@ -231,10 +231,26 @@ def domains_to_ip():
         
         with ThreadPoolExecutor(max_workers=100) as executor:
             def resolve_domain(domain):
+                # Catch the full family of resolver failures. socket.herror
+                # is raised by Bionic/Termux when the resolver returns an
+                # ambiguous status, IndexError can happen if the response
+                # has no addresses, and OSError covers underlying network
+                # failures. Anything that escapes here would crash the
+                # whole batch via future.result().
                 try:
-                    ip = socket.gethostbyname_ex(domain.strip())[2][0]
-                    return domain, ip
-                except (socket.gaierror, socket.timeout):
+                    result = socket.gethostbyname_ex(domain.strip())
+                    addresses = result[2] if len(result) > 2 else []
+                    if not addresses:
+                        return domain, None
+                    return domain, addresses[0]
+                except (
+                    socket.gaierror,
+                    socket.herror,
+                    socket.timeout,
+                    OSError,
+                    UnicodeError,
+                    IndexError,
+                ):
                     return domain, None
 
             futures = [
