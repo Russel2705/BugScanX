@@ -98,25 +98,47 @@ class CertSpotterSource(SubdomainSource):
 
 
 class C99Source(SubdomainSource):
+    """Subdomain enumeration using subdomainfinder.c99.nl public archives.
+
+    The site indexes scans by date so we look back a small window. We bail
+    out on the first date that yields results to keep latency low. Any
+    network/parse error is silently ignored - the wrapping
+    SubFinder._fetch_from_source() already swallows exceptions.
+    """
+
+    LOOKBACK_DAYS = 7
+    PER_REQUEST_TIMEOUT = 6
+
     def __init__(self):
         super().__init__("C99")
 
     def fetch(self, domain):
         subdomains = set()
-        dates = [(datetime.datetime.now() - datetime.timedelta(days=i)).strftime('%Y-%m-%d') 
-                for i in range(7)]
-        
+        dates = [
+            (datetime.datetime.now() - datetime.timedelta(days=i)).strftime('%Y-%m-%d')
+            for i in range(self.LOOKBACK_DAYS)
+        ]
+
         for date in dates:
             url = f"https://subdomainfinder.c99.nl/scans/{date}/{domain}"
-            response = self.get(url)
-            if response:
+            try:
+                response = self.get(url, timeout=self.PER_REQUEST_TIMEOUT)
+            except Exception:
+                continue
+            if not response:
+                continue
+
+            try:
                 soup = BeautifulSoup(response.text, 'html.parser')
                 for link in soup.select('td a.link.sd'):
                     text = link.get_text(strip=True)
                     if text.endswith(f".{domain}"):
                         subdomains.add(text)
-                if subdomains:
-                    break
+            except Exception:
+                continue
+
+            if subdomains:
+                break
         return subdomains
 
 
@@ -128,5 +150,5 @@ def get_sources():
         AnubisDbSource(),
         AlienVaultSource(),
         CertSpotterSource(),
-        # C99Source() 
+        C99Source(),
     ]

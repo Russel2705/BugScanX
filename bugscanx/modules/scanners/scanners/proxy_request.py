@@ -1,3 +1,4 @@
+import time
 import requests
 from urllib.parse import urlparse, urlunparse
 
@@ -5,6 +6,8 @@ from .direct import DirectScannerBase
 
 
 class Proxy2ScannerBase(DirectScannerBase):
+    DEFAULT_RETRY = 3
+
     def __init__(
         self,
         proxy=None,
@@ -43,7 +46,7 @@ class Proxy2ScannerBase(DirectScannerBase):
 
     def request(self, method, url, **kwargs):
         method = method.upper()
-        kwargs['timeout'] = self.DEFAULT_TIMEOUT
+        kwargs['timeout'] = self.timeout
         max_attempts = self.DEFAULT_RETRY
 
         for attempt in range(max_attempts):
@@ -54,13 +57,15 @@ class Proxy2ScannerBase(DirectScannerBase):
                 requests.exceptions.ConnectionError,
                 requests.exceptions.ReadTimeout,
                 requests.exceptions.Timeout,
-                requests.exceptions.ProxyError
+                requests.exceptions.ProxyError,
             ) as e:
-                wait_time = 1 if isinstance(e, requests.exceptions.ConnectionError) else 5
-                for _ in self.sleep(wait_time):
-                    self.progress(f"{method} (via proxy) {url}")
                 if attempt == max_attempts - 1:
                     return None
+                wait_time = 1 if isinstance(e, requests.exceptions.ConnectionError) else 5
+                self.progress(f"{method} (via proxy) {url} (retry {attempt + 1}/{max_attempts} in {wait_time}s)")
+                time.sleep(wait_time)
+            except requests.exceptions.RequestException:
+                return None
         return None
 
 

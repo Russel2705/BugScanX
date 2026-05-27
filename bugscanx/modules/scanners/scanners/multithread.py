@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 from abc import ABC, abstractmethod
 from queue import Queue, Empty
@@ -27,17 +28,34 @@ class Logger:
     def colorize(cls, text, color):
         return f"{cls.COLORS.get(color, '')}{text}{cls.RESET}"
 
+    @staticmethod
+    def _terminal_columns():
+        # shutil.get_terminal_size() reads COLUMNS env var first and
+        # falls back to (80, 24) if no TTY is attached. This avoids the
+        # OSError that os.get_terminal_size() raises when stdout is
+        # redirected to a file/pipe (e.g. running under cron or systemd).
+        try:
+            return shutil.get_terminal_size((80, 24)).columns
+        except (OSError, ValueError):
+            return 80
+
     def replace(self, message):
-        cols = os.get_terminal_size().columns
+        cols = self._terminal_columns()
         msg = f"{message[:cols - 3]}..." if len(message) > cols else message
         with self._lock:
-            sys.stdout.write(f'{self.CLEAR_LINE}{msg}{self.RESET}\r')
-            sys.stdout.flush()
+            try:
+                sys.stdout.write(f'{self.CLEAR_LINE}{msg}{self.RESET}\r')
+                sys.stdout.flush()
+            except (OSError, ValueError):
+                pass
 
     def log(self, message):
         with self._lock:
-            sys.stderr.write(f'\r{self.CLEAR_LINE}{message}{self.RESET}\n')
-            sys.stderr.flush()
+            try:
+                sys.stderr.write(f'\r{self.CLEAR_LINE}{message}{self.RESET}\n')
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
 
 
 class CursorManager:

@@ -1,8 +1,9 @@
-import socket
+import random
 import requests
 import urllib3
-from .base import BaseScanner
-from bugscanx.utils.config import EXCLUDE_LOCATIONS
+from .base import BaseScanner, resolve_host
+from bugscanx.utils.config import get as cfg_get, is_location_excluded
+from bugscanx.utils.http import USER_AGENTS
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -17,6 +18,7 @@ class DirectScannerBase(BaseScanner):
         port_list=None,
         no302=False,
         timeout=None,
+        rotate_user_agent=None,
         **kwargs
     ):
         super().__init__(**kwargs)
@@ -24,10 +26,26 @@ class DirectScannerBase(BaseScanner):
         self.port_list = port_list or []
         self.no302 = no302
         self.timeout = timeout or self.DEFAULT_TIMEOUT
+        self.rotate_user_agent = (
+            cfg_get("user_agent_rotation", True)
+            if rotate_user_agent is None
+            else bool(rotate_user_agent)
+        )
+
+    def _inject_user_agent(self, kwargs):
+        if not self.rotate_user_agent:
+            return kwargs
+        headers = dict(kwargs.get('headers') or {})
+        # Don't override an explicit caller-supplied UA
+        if not any(k.lower() == 'user-agent' for k in headers):
+            headers['User-Agent'] = random.choice(USER_AGENTS)
+        kwargs['headers'] = headers
+        return kwargs
 
     def request(self, method, url, **kwargs):
         method = method.upper()
         kwargs['timeout'] = self.timeout
+        kwargs = self._inject_user_agent(kwargs)
         self.progress(method, url)
         try:
             return self.requests.request(method, url, **kwargs)
@@ -44,9 +62,8 @@ class DirectScannerBase(BaseScanner):
         host = payload['host']
         port = payload['port']
 
-        try:
-            ip = socket.gethostbyname(host)
-        except socket.gaierror:
+        ip = resolve_host(host)
+        if not ip:
             return
 
         response = self.request(method, self.get_url(host, port), verify=False, allow_redirects=False)
@@ -59,7 +76,7 @@ class DirectScannerBase(BaseScanner):
 
         if not self.no302:
             location = response.headers.get('location', '')
-            if location and location in EXCLUDE_LOCATIONS:
+            if location and is_location_excluded(location):
                 return
 
         data = {

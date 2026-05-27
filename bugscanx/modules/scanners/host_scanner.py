@@ -1,6 +1,7 @@
 import ipaddress
 from rich import print
 from bugscanx.utils.prompts import get_input, get_confirm
+from bugscanx.utils.config import get as cfg_get
 
 
 def read_cidrs_from_file(filepath):
@@ -27,16 +28,38 @@ def get_cidr_ranges_from_input(cidr_input):
     return [c.strip() for c in cidr_input.split(',')]
 
 
+def _normalize_output_filename(filename, output_format):
+    """Make sure filename has the right extension for the chosen format."""
+    if not filename:
+        return filename
+    lower = filename.lower()
+    if output_format == 'json' and not lower.endswith('.json'):
+        # Strip any existing .txt suffix to avoid foo.txt.json
+        if lower.endswith('.txt'):
+            filename = filename[:-4]
+        return filename + '.json'
+    if output_format == 'txt' and lower.endswith('.json'):
+        return filename[:-5] + '.txt'
+    return filename
+
+
 def get_common_inputs():
-    default_filename = "results.txt"
+    output_format = get_input(
+        "Select output format",
+        input_type="choice",
+        choices=["txt", "json"],
+    )
+    default_ext = '.json' if output_format == 'json' else '.txt'
     output = get_input(
         "Enter output filename",
-        default=default_filename
+        default=f"results{default_ext}",
     )
+    output = _normalize_output_filename(output, output_format)
+
     threads = get_input(
         "Enter threads",
         validators="number",
-        default="50"
+        default=str(cfg_get("threads", 50)),
     )
     return output, threads
 
@@ -58,8 +81,17 @@ def get_input_direct(no302=False):
     if filename is None and cidr is None:
         return None, None, None
         
-    port_list = get_input("Enter port(s)", validators="number", default="80").split(',')
-    timeout = get_input("Enter timeout", validators="number", default="3", instruction="(seconds)")
+    port_list = get_input(
+        "Enter port(s)",
+        validators="number",
+        default=str(cfg_get("default_http_port", "80")),
+    ).split(',')
+    timeout = get_input(
+        "Enter timeout",
+        validators="number",
+        default=str(cfg_get("timeout", 3)),
+        instruction="(seconds)",
+    )
     output, threads = get_common_inputs()
     method_list = get_input(
         "Select HTTP method(s)",

@@ -213,7 +213,7 @@ def cidr_to_ip():
 
 
 def domains_to_ip():
-    file_path = get_input("Enter filename", input_type="file", validators="cidr")
+    file_path = get_input("Enter filename", input_type="file", validators="file")
     output_file = get_input("Enter output filename")
     
     domains = read_lines(file_path)
